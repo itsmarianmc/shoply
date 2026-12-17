@@ -67,6 +67,8 @@ Open [http://localhost:3000](http://localhost:3000).
 - Category memory for administrators. Members’ new items always go into the default “Uncategorized” category.
 - Duplicate merging for active items with the same name and category when both quantities are numeric and their units and notes match.
 - Admin tools for category management, account creation/deletion, password resets, and the checked-item behavior setting.
+- Recurring individual products and dishes with per-meal ingredient quantities, weekly frequency, pause/resume, and per-product store/category assignment.
+- Server-side weekly shopping-list generation on Sunday at 18:00 in `SHOPLY_TIMEZONE` (defaults to `Europe/Berlin`), with persistent, idempotent scheduling and restart recovery.
 - Role-based access: members can use the list; administrators can also manage categories, accounts, and settings.
 - Cross-user refresh through authenticated snapshot reconciliation every five seconds while reachable, plus startup, visibility, and connectivity triggers. Failed requests use bounded exponential backoff.
 - Installable PWA with an account-bound IndexedDB snapshot, durable operation queue, generic precached startup shell, conflict review, and explicit synchronization status.
@@ -159,6 +161,7 @@ Server-side library modules import `server-only` to prevent accidental inclusion
 | `src/lib/auth.ts` | Password verification, sessions, and user/admin authorization |
 | `src/lib/users.ts` | Account creation, password reset, and guarded deletion |
 | `src/lib/items.ts` | Item lifecycle, merge rules, history, autocomplete, and recent items |
+| `src/lib/recurring.ts` / `src/lib/recurring-scheduler.ts` | Recurring templates, weekly aggregation, and persistent server-side scheduling |
 | `src/lib/categories.ts` | Category CRUD, item moves, history updates, and safe category deletion |
 | `src/lib/revision.ts` | Monotonic revision counter used for cross-user refresh |
 | `src/lib/undo-global.ts` | Small typed global undo-event queue |
@@ -170,6 +173,7 @@ Server-side library modules import `server-only` to prevent accidental inclusion
 | `src/lib/types.ts` / `validation.ts` | Shared TypeScript models and server-side validation |
 | `src/app/*/actions.ts` | Route-level Server Actions and authorization |
 | `src/components/` | Shared list, archive, admin, dialog, and navigation UI |
+| `instrumentation.ts` | Starts the scheduler in the Node.js server runtime |
 | `src/app/sw.ts` | Serwist service worker configuration |
 
 Key components include:
@@ -200,8 +204,15 @@ The database schema is in `db/schema.sql`. Its main tables are:
 | `push_subscriptions` | Per-user browser push endpoints and delivery status |
 | `shopping_sessions` | Global shopping-session start, activity, and end timestamps |
 | `item_images` | Generated image identifiers, item associations/names, byte sizes, and durable deletion state; no binary image data |
+| `recurring_products`, `recurring_product_schedules` | Shared product names/store categories and optional weekly single-product templates |
+| `recurring_dishes`, `recurring_dish_ingredients` | Weekly dish frequency and per-meal ingredient quantities |
+| `recurring_week_runs`, `recurring_run_state` | Idempotent week receipts and the persistent next scheduler time |
 
 Roles are `ADMIN` and `MEMBER`. Item states are `ACTIVE` and `CHECKED`; checked-item behavior is `KEEP_IN_LIST` or `ARCHIVE`. An item has an optional numeric quantity, unit, note, and checked/archived metadata.
+
+Recurring templates are administered from **Admin → Recurring products & dishes**. Product identity and its default category are shared between one-off recurring products and dish ingredients, so a product used in multiple dishes is assigned to the same store/category. Existing `item_history` is only updated after items are checked or moved and stores suggestion defaults, not recurrence frequency or per-meal ingredients, so recurring templates use their own tables. Weekly generation combines matching product names and units, including open list entries; different units remain separate. Template edits do not directly rewrite existing list entries.
+
+The server process schedules the next-week list for Sunday at 18:00 in `SHOPLY_TIMEZONE` (default `Europe/Berlin`). The schedule and completed week keys are stored in SQLite; one container process checks the due time without requiring a user to open Shoply. A missed run is recovered on the next server start/check and only the current relevant week is generated, not a backlog of past weeks. Set `SHOPLY_TIMEZONE` to a valid IANA timezone in the Compose environment if your household uses another timezone. Keep the Shoply container running and retain its `/data` volume; the existing restart policy restarts the server after failures. Offline devices receive generated entries through the normal sync when they reconnect.
 
 `item_history` has one row per normalized item name. It is updated when an item is checked or moved, not when it is first added. Administrators can reuse a remembered category; members always add items to the default category, while everyone can benefit from remembered quantity and unit defaults. If a remembered category is deleted, the item falls back to the default category.
 
@@ -219,11 +230,11 @@ The worker precaches generic `/offline` HTML and build-versioned first-party ass
 
 ### First use and startup
 
-Serve a production build over HTTPS (localhost also works). Open Shoply online, sign in, and wait for **Offline startup ready on this device** and **Connected · synchronized**. Setup saves the complete list/archive, categories, checked-item behavior, and up to 500 useful history/suggestion records. It also installs the generic startup shell and required first-party scripts/styles/icons. Development mode deliberately disables the service worker.
+Serve a production build over HTTPS (localhost also works). Open Shoply online, sign in, and wait for synchronization to finish; setup saves the complete list/archive, categories, checked-item behavior, and up to 500 useful history/suggestion records. It also installs the generic startup shell and required first-party scripts/styles/icons. Development mode deliberately disables the service worker.
 
 After setup, `/list`, `/archive`, reloads, direct navigation, back/forward navigation, and PWA launches can restore the device's last saved account snapshot. The same shopping components handle online and offline work. Startup restores IndexedDB first, then contacts the server; failed refreshes keep the snapshot and queue. A fresh installation, a different browser/profile, cleared/evicted storage, or a device that never completed setup cannot supply offline shopping data. If the shell exists without a usable private snapshot, it explains the need to connect and sign in. A device without any installed worker/assets needs a network connection even to load that fallback.
 
-The small status panel distinguishes connected/acknowledged, offline/local, pending/synchronizing, and attention states. Expand it to inspect operation IDs, pending intentions, conflicts, retry, or download a private JSON recovery reference. It never labels a pending operation synchronized. A storage error explicitly says the change was not saved; keep form input open, free storage, and retry. Corrupt or unknown local schema versions are retained rather than automatically overwritten. The panel offers an explicit destructive reset after warning about lost pending work; exports are for recovery/reference and are not automatically imported.
+The normal signed-in view does not show a standing connection/status panel or its details/actions. Offline work, local persistence, and background sync continue without it. When a real problem occurs, an inline notice appears: synchronization errors offer retry and recovery export, local save failures explain the change was not saved and offer reset, and conflicts show the pending intention with choices to resolve them. Pending operations keep their IDs and are never labeled synchronized. A storage error explicitly says the change was not saved; keep form input open, free storage, and retry. Corrupt or unknown local schema versions are retained rather than automatically overwritten. Reset warns about lost pending work and is only offered with relevant errors or a locked account; exports are for recovery/reference and are not automatically imported.
 
 Administration, settings management, AI scans, and image changes require the server. Available item photos download automatically while online and remain viewable offline, including the enlarged view after a reload. Photos are private IndexedDB blobs scoped to the authenticated account; the server response must confirm that identity before a download is stored. Reads require an unlocked account and an image referenced in its saved snapshot. Logout/reset removes that account's blobs, and subsequent refreshes prune removed/replaced photos. Photos never enter HTTP or service-worker caches. Local database version 2 adds the photo store without changing existing snapshots or queues.
 

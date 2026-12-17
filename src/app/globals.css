@@ -1694,9 +1694,7 @@ html body :is(
 /* Offline status and controls use first-party text/glyphs, including when the
    separately hosted icon font is unavailable. */
 .spl-sync { margin: .5rem 1rem; padding: .65rem .8rem; border: 1px solid var(--spl-border); border-radius: 12px; font-size: .85rem; overflow-wrap: anywhere; }
-.spl-sync > span { display: block; font-weight: 600; }
-.spl-sync details { margin-top: .25rem; }
-.spl-sync summary { cursor: pointer; }
+.spl-sync-title { font-weight: 600; }
 .spl-sync p { line-height: 1.5; }
 .spl-sync-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 .spl-sync-problem { border-left: 3px solid #e8ab4c; padding: .5rem .75rem; margin: .75rem 0; }
@@ -1708,6 +1706,106 @@ html body :is(
 html[data-local-icons="true"] i.fa-solid { font-family: system-ui, sans-serif !important; font-style: normal; }
 html[data-local-icons="true"] i.fa-solid::before { content: "•"; }
 html[data-local-icons="true"] i.fa-check::before { content: "✓"; }
+
+.spl-recurring-form {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 12px 0;
+}
+
+.spl-recurring-fields {
+	display: grid;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	gap: 10px;
+}
+
+.spl-recurring-fields .spl-detail-label {
+	min-width: 0;
+}
+
+.spl-recurring-dish-fields {
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.spl-recurring-list {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.spl-recurring-entry,
+.spl-recurring-ingredient {
+	min-width: 0;
+	border: 1px solid var(--spl-border);
+	border-radius: var(--spl-radius-md);
+	background: var(--spl-bg-raised-2);
+	padding: 12px;
+}
+
+.spl-recurring-entry > summary,
+.spl-recurring-ingredient > summary {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 4px 12px;
+	cursor: pointer;
+	font-weight: 600;
+}
+
+.spl-recurring-summary-meta {
+	color: var(--spl-text-dim);
+	font-size: 0.82rem;
+	font-weight: 400;
+}
+
+.spl-recurring-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	padding: 8px 0;
+}
+
+.spl-recurring-ingredients {
+	display: flex;
+	flex-direction: column;
+	gap: 7px;
+	margin: 8px 0;
+}
+
+.spl-recurring-ingredient {
+	padding: 10px;
+}
+
+.spl-recurring-add-ingredient {
+	border-top: 1px solid var(--spl-border);
+	margin-top: 8px;
+}
+
+.spl-recurring-add-ingredient h3 {
+	margin: 0;
+	font-size: 0.95rem;
+}
+
+.spl-success {
+	margin: 0;
+	color: var(--spl-green);
+	font-size: 0.84rem;
+}
+
+@media (max-width: 700px) {
+	.spl-recurring-fields {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+}
+
+@media (max-width: 420px) {
+	.spl-recurring-fields,
+	.spl-recurring-dish-fields {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
 html[data-local-icons="true"] i.fa-plus::before { content: "+"; }
 html[data-local-icons="true"] i.fa-x::before { content: "\2715"; }
 html[data-local-icons="true"] i.fa-rotate-left::before, html[data-local-icons="true"] i.fa-clock-rotate-left::before { content: "↶"; }

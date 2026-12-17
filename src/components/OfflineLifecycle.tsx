@@ -1,12 +1,18 @@
 "use client";
 import { useEffect, useState } from "react";
-import { accountCookie, startOffline, useOffline } from "@/lib/offline/client";
+import { usePathname } from "next/navigation";
+import { accountCookie, startOffline, synchronize, useOffline } from "@/lib/offline/client";
 import { cachePhotos } from "@/lib/offline/images";
 
 export default function OfflineLifecycle() {
   const state = useOffline();
+  const pathname = usePathname();
   const [photoError, setPhotoError] = useState("");
   useEffect(() => { startOffline(); }, []);
+  useEffect(() => {
+    if (pathname === "/login") return;
+    void synchronize();
+  }, [pathname]);
   useEffect(() => {
     const snapshot = state.account?.snapshot;
     if (!snapshot || !state.connected || state.locked) return;
@@ -22,6 +28,21 @@ export default function OfflineLifecycle() {
     const changed = () => { if (controlled) location.reload(); else controlled = true; };
     navigator.serviceWorker.addEventListener("controllerchange", changed);
     return () => navigator.serviceWorker.removeEventListener("controllerchange", changed);
+  }, []);
+  useEffect(() => {
+    if (!("serviceWorker" in navigator)) return;
+    const checkShell = () => {
+      const worker = navigator.serviceWorker.controller;
+      if (!worker) return;
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => channel.port1.close();
+      worker.postMessage({ type: "SHOPLY_OFFLINE_READY" }, [channel.port2]);
+      setTimeout(() => channel.port1.close(), 3000);
+    };
+    checkShell();
+    navigator.serviceWorker.addEventListener("controllerchange", checkShell);
+    void navigator.serviceWorker.ready.then(checkShell);
+    return () => navigator.serviceWorker.removeEventListener("controllerchange", checkShell);
   }, []);
   useEffect(() => {
     let active = true;

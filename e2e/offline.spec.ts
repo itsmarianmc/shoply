@@ -26,7 +26,7 @@ async function login(page: Page, name = "Offline Admin") {
   await page.evaluate(async () => { await navigator.serviceWorker.ready; });
   await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
 }
-async function synced(page: Page) { await expect(page.locator(".spl-sync > [role=status]")).toHaveText("Connected · synchronized", { timeout: 30000 }); }
+async function synced(page: Page) { await expect(page.locator(".spl-shell")).toHaveAttribute("data-sync-state", "synced", { timeout: 30000 }); }
 async function add(page: Page, name: string) {
   await page.getByPlaceholder("What do you need?").fill(name);
   await page.getByRole("button", { name: "Add item", exact: true }).click();
@@ -47,12 +47,10 @@ async function offline(context: BrowserContext, page: Page) {
   // Chromium's emulation alone can leave a restarted worker online. Cut the
   // worker-owned API requests as well, and assert the DB in mutation tests.
   await context.route("**/api/offline", offlineRoute);
-  await context.setOffline(true); await expect(page.locator(".spl-sync > [role=status]")).toContainText("Offline");
+  await context.setOffline(true); await expect(page.locator(".spl-shell")).toHaveAttribute("data-sync-state", "offline");
 }
 async function reconnect(context: BrowserContext, page: Page) {
   await context.unroute("**/api/offline", offlineRoute); await context.setOffline(false);
-  const details = page.locator(".spl-sync details"); if (await details.getAttribute("open") === null) await details.locator("summary").click();
-  await page.getByRole("button", { name: "Retry connection" }).click();
 }
 
 test("production shell survives browser close/reopen, list/archive reload and back/forward offline", async () => {
@@ -74,9 +72,27 @@ test("production shell survives browser close/reopen, list/archive reload and ba
   await page.getByRole("link", { name: "Shopping list", exact: true }).click();
   await page.goBack(); await expect(page.getByRole("heading", { name: "Archive", exact: true, level: 2 })).toBeVisible();
   await page.goForward(); await expect(page.getByPlaceholder("What do you need?")).toBeVisible();
-  await expect(page.locator(".spl-sync > [role=status]")).toContainText("Offline");
+  await expect(page.locator(".spl-shell")).toHaveAttribute("data-sync-state", "offline");
+  await expect(page.locator(".spl-sync")).toHaveCount(0);
   await page.screenshot({ path: ".npm-cache/offline-reopened.png", fullPage: true });
   await context.close();
+});
+
+test("normal signed-in view hides connection and synchronization details while offline work continues", async ({ page, context }) => {
+  await login(page);
+  await expect(page.locator(".spl-sync")).toHaveCount(0);
+  for (const text of ["Connected · synchronized", "Offline startup ready on this device", "Saved changes and connection"]) {
+    await expect(page.getByText(text, { exact: true })).toHaveCount(0);
+  }
+  await expect(page.locator(".spl-sync details")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Retry connection", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Export local recovery file", exact: true })).toHaveCount(0);
+  await offline(context, page);
+  await expect(page.locator(".spl-sync")).toHaveCount(0);
+  await add(page, "Quiet offline");
+  await expect(page.locator(".spl-sync")).toHaveCount(0);
+  await reconnect(context, page); await synced(page);
+  await expect(row(page, "Quiet offline")).toBeVisible();
 });
 
 test("offline add/edit persists across reload and reaches a second client", async ({ page, context, browser }) => {
@@ -144,7 +160,8 @@ test("lost committed response is retried idempotently, including quantity, check
   await page.getByRole("option").filter({ hasText: "Retry groceries" }).click();
   await expect.poll(() => dropped).toBeGreaterThan(0);
   await context.unroute("**/api/offline");
-  await page.getByText("Saved changes and connection", { exact: true }).click(); await page.getByRole("button", { name: "Retry connection" }).click(); await synced(page);
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await synced(page);
   await row(page, "Retry groceries").getByRole("button", { name: "Mark as checked", exact: true }).click(); await synced(page);
   const db = database();
   expect(db.prepare("SELECT quantity FROM items WHERE name = 'Retry groceries'").all()).toEqual([{ quantity: 4 }]);
@@ -159,7 +176,7 @@ test("same-field conflicts survive reload, merge independent fields and revalida
   await edit(remote, "Conflict groceries", { note: "shared value" }); await synced(remote);
   await reconnect(context, page);
   await expect(page.getByRole("group", { name: "Resolve saved change" })).toContainText("shared value");
-  await page.reload(); await page.getByText("Saved changes and connection", { exact: true }).click();
+  await page.reload();
   await expect(page.getByRole("group", { name: "Resolve saved change" })).toContainText("local value");
   await edit(remote, "Conflict groceries", { note: "new shared value" }); await synced(remote);
   await expect.poll(() => page.evaluate(async () => {
@@ -188,12 +205,71 @@ test("deletion and completion retain offline edits and scoped completion exclude
   await other.close();
 });
 
-test("expired login blocks synchronization without losing the queue; same-account login recovers", async ({ page, context }) => {
+test("expired login redirects automatically to /login without the intermediate screen; same-account login recovers", async ({ page, context }) => {
   await login(page); await offline(context, page); await add(page, "Expired pending");
   const db = database(); db.exec("DELETE FROM sessions"); db.close();
-  await reconnect(context, page);
-  await expect(page.getByText("Sign in again to open your private shopping data. Pending changes are retained.")).toBeVisible();
+  await context.unroute("**/api/offline", offlineRoute); await context.setOffline(false);
+  await expect(page).toHaveURL(`${origin}/login`);
+  await expect(page.getByLabel("Who are you?")).toBeVisible();
+  await expect(page.getByText("Sign in again to open your private shopping data. Pending changes are retained.")).toHaveCount(0);
+  await expect(page.getByText("Needs attention")).toHaveCount(0);
   await login(page); await synced(page); await expect(row(page, "Expired pending")).toBeVisible();
+  const verify = database(); expect(verify.prepare("SELECT name FROM items WHERE name = 'Expired pending'").all()).toEqual([{ name: "Expired pending" }]); verify.close();
+});
+
+test("offline or unreachable sign-in page keeps pending changes with a retry instead of redirecting", async ({ page, context }) => {
+  await login(page); await offline(context, page); await add(page, "Offline retained");
+  const db = database(); db.exec("DELETE FROM sessions"); db.close();
+  // A missing connection alone is not an expired session, even if the stored
+  // session no longer exists on the server.
+  await page.reload();
+  await expect(row(page, "Offline retained")).toBeVisible();
+  await expect(page).toHaveURL(`${origin}/list`);
+  await expect(page.getByLabel("Who are you?")).toBeHidden();
+  const loginBlocked = (route: Route) => route.abort("internetdisconnected");
+  await context.route("**/login", loginBlocked);
+  await context.unroute("**/api/offline", offlineRoute); await context.setOffline(false);
+  await expect(page).toHaveURL(`${origin}/list`);
+  await expect(page.getByRole("button", { name: "Retry sign in", exact: true })).toBeVisible();
+  await expect(page.getByText("Your session expired or access was revoked. The sign-in page cannot be reached right now. Reconnect and retry. Pending changes are retained.")).toBeVisible();
+  await expect(page.getByText("Needs attention")).toHaveCount(0);
+  await page.getByRole("button", { name: "Retry sign in", exact: true }).click();
+  await expect(page).toHaveURL(`${origin}/list`);
+  await expect(page.getByRole("button", { name: "Retry sign in", exact: true })).toBeVisible();
+  await context.unroute("**/login", loginBlocked);
+  await page.getByRole("button", { name: "Retry sign in", exact: true }).click();
+  await expect(page).toHaveURL(`${origin}/login`);
+  await expect(page.getByLabel("Who are you?")).toBeVisible();
+  await login(page); await synced(page); await expect(row(page, "Offline retained")).toBeVisible();
+  const verify = database(); expect(verify.prepare("SELECT name FROM items WHERE name = 'Offline retained'").all()).toEqual([{ name: "Offline retained" }]); verify.close();
+});
+
+test("automatic sign-in redirect does not loop when /login returns to the app without restoring the session", async ({ page, context }) => {
+  await login(page); await add(page, "Loop guard pending"); await synced(page);
+  const db = database(); db.exec("DELETE FROM sessions"); db.close();
+  let loginNavigations = 0;
+  const bounce = async (route: Route) => {
+    const request = route.request();
+    // Navigation requests pass through the service worker, where Playwright
+    // does not mark them as navigation requests; the document Accept header
+    // still distinguishes them from the sign-in reachability probe.
+    if (request.isNavigationRequest() || (request.headers()["accept"] ?? "").includes("text/html")) {
+      loginNavigations++;
+      await route.fulfill({ status: 302, headers: { location: `${origin}/list` } });
+    } else await route.continue();
+  };
+  await context.route("**/login", bounce);
+  await page.reload();
+  await expect(page).toHaveURL(`${origin}/list`);
+  await expect(page.getByRole("button", { name: "Retry sign in", exact: true })).toBeVisible();
+  await expect.poll(() => loginNavigations).toBe(1);
+  await page.waitForTimeout(750);
+  expect(loginNavigations).toBe(1);
+  await context.unroute("**/login", bounce);
+  await page.getByRole("button", { name: "Retry sign in", exact: true }).click();
+  await expect(page).toHaveURL(`${origin}/login`);
+  await expect(page.getByLabel("Who are you?")).toBeVisible();
+  await login(page); await synced(page); await expect(row(page, "Loop guard pending")).toBeVisible();
 });
 
 test("multiple tabs append safely, logout requires explicit discard, next account sees no old queue", async ({ page, context }) => {
@@ -248,6 +324,9 @@ test("full local storage reports an unsaved change; offline controls and photos 
   });
   await page.getByPlaceholder("What do you need?").fill("Must not appear saved"); await page.getByRole("button", { name: "Add item", exact: true }).click();
   await expect(page.locator(".spl-sync > [role=status]")).toHaveText("Local save failed — change not saved");
+  await expect(page.locator(".spl-sync [role=alert]")).toContainText("Not saved locally");
+  await expect(page.getByRole("button", { name: "Export local recovery file", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Reset this device’s saved data", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Open details for Must not appear saved" })).toBeHidden();
 });
 
@@ -313,7 +392,7 @@ test("a production worker update waits for activation and retains offline data/q
     await context.route("**/api/offline", route => route.abort()); await context.setOffline(false);
     await page.evaluate(async () => { const r = await navigator.serviceWorker.getRegistration(); await r?.update(); });
     await expect.poll(() => page.evaluate(async () => !!(await navigator.serviceWorker.getRegistration())?.waiting)).toBe(true);
-    await page.reload(); await page.getByText("Saved changes and connection", { exact: true }).click();
+    await page.reload();
     await page.getByRole("button", { name: "Update Shoply", exact: true }).click();
     await expect.poll(() => legacyReloads).toBeGreaterThan(0);
     await expect(row(page, "Update pending")).toBeVisible();
@@ -354,7 +433,7 @@ for (const remoteAction of ["delete", "complete"] as const) test(`remote ${remot
   } else { await remote.getByRole("button", { name: "Finish shopping" }).click(); await expect(remote.locator(".spl-complete-bar")).toBeHidden(); }
   await synced(remote); await reconnect(context, page);
   await expect(page.getByRole("group", { name: "Resolve saved change" })).toContainText("retained edit");
-  await page.reload(); await page.locator(".spl-sync summary").click();
+  await page.reload();
   await expect(page.getByRole("group", { name: "Resolve saved change" })).toContainText("retained edit");
   await page.getByRole("button", { name: "Use shared state", exact: true }).click();
   await expect(page.getByRole("group", { name: "Resolve saved change" })).toBeVisible();
@@ -386,7 +465,8 @@ test("unavailable IndexedDB explains that local setup/save failed instead of ren
   await page.goto("/login"); await page.getByLabel("Who are you?").selectOption({ label: "Offline Admin" });
   await page.getByLabel("Password", { exact: true }).fill("offline-test-password"); await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.locator(".spl-sync > [role=status]")).toHaveText("Local save failed — change not saved");
-  await page.locator(".spl-sync summary").click(); await expect(page.locator(".spl-sync")).toContainText("Device storage unavailable");
+  await expect(page.locator(".spl-sync")).toContainText("Device storage unavailable");
+  await expect(page.getByRole("button", { name: "Reset this device’s saved data", exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Shoply", exact: true })).toBeVisible();
 });
 
@@ -400,7 +480,8 @@ test("an already-open administration view becomes unavailable offline", async ({
 test("signing into another account after expiry isolates a retained queue, then original login recovers it", async ({ page, context }) => {
   await login(page); await offline(context, page); await add(page, "Original account pending");
   const db = database(); db.prepare("DELETE FROM sessions WHERE user_id = 1").run(); db.close();
-  await reconnect(context, page); await expect(page.getByText("Sign in again to open your private shopping data. Pending changes are retained.")).toBeVisible();
+  await context.unroute("**/api/offline", offlineRoute); await context.setOffline(false);
+  await expect(page).toHaveURL(`${origin}/login`);
   await login(page, "Offline Member"); await expect(row(page, "Original account pending")).toBeHidden();
   const queues = await page.evaluate(async () => {
     const opened = indexedDB.open("shoply-private-offline", 2);

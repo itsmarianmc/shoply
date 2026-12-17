@@ -5,6 +5,22 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project aims to follow [Semantic Versioning](https://semver.org/).
 
+## [3.0.0] - 2026-12-17
+
+### Added
+- Admin-only recurring products and dishes at `/admin/recurring` with `AdminRecurringManager`, supporting weekly quantities, per-meal ingredient amounts, meal frequency, per-product store/category assignment, pause/reactivate, editing, and deletion. Recurring product names are normalized and shared between single-product templates and dish ingredients; validation, mobile-responsive forms, and confirmation prompts are included.
+- Persistent server-side recurring scheduler through `src/lib/recurring.ts`, `src/lib/recurring-scheduler.ts`, and `instrumentation.ts`. The Node.js runtime checks every minute, generates the shopping list for the following week on Sunday at 18:00 in `SHOPLY_TIMEZONE` (default `Europe/Berlin`), and recovers missed runs on the next server start/check without generating past-week backlogs. Persistent SQLite receipts (`recurring_week_runs`, `recurring_run_state`) claim each week once; generation combines matching products and units with open list items, keeps different units separate, multiplies dish ingredients by weekly frequency, skips paused templates, and bumps the shared revision when items are generated.
+- Recurring database schema in `db/schema.sql` (`recurring_products`, `recurring_product_schedules`, `recurring_dishes`, `recurring_dish_ingredients`, `recurring_week_runs`, `recurring_run_state`) and `SHOPLY_TIMEZONE` configuration in `.env.example`, both Docker Compose files, and the README.
+- Expanded regression coverage to 155 unit/integration tests across 19 suites and 25 production Chromium browser cases, including recurring aggregation/scheduling/authorization, automatic sign-in redirects, offline sign-in retry, redirect-loop prevention, and the hidden normal-view status controls.
+
+### Changed
+- Expired or revoked sessions now probe `/login` and automatically redirect via `location.replace("/login")` instead of showing the intermediate "Sign in again..." screen. A `sessionStorage` marker plus in-memory guards prevent redirect loops, skip redirects on `/login`, and fall back to a "Retry sign in" state when the sign-in page returns to the app without restoring the session. Offline or unreachable `/login` keeps cached shopping data and pending changes with a retry action; same-account login still recovers the queue, and account-switch isolation remains intact.
+- Removed the standing connection and synchronization panel (`Connected · synchronized`, `Offline startup ready on this device`, `Saved changes and connection`, its details and actions) from the normal signed-in view. `SyncStatus` now renders only when real problems need attention: storage failures, synchronization errors, conflict resolution, or a waiting service-worker update, with retry, recovery export, reset, and update actions shown in context. Offline readiness and legacy-window refresh messaging moved to `OfflineLifecycle`, and internal sync state is exposed through `data-sync-state` for tests and diagnostics.
+- Deleting a store/category now reassigns recurring products to the default category (with updated confirmation text) instead of leaving restricted references.
+
+### Security
+- Recurring administration routes and Server Actions require server-verified admin access, reject forged client role fields, validate names/quantities/units/frequencies/category IDs, and clean up orphaned recurring products when schedules, ingredients, or dishes are removed.
+
 ## [2.0.0] - 2026-11-02
 
 ### Added

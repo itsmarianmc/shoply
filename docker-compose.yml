@@ -9,6 +9,7 @@ services:
     environment:
       PORT: 3000
       DATA_DIR: /data
+      SHOPLY_TIMEZONE: ${SHOPLY_TIMEZONE:-Europe/Berlin}
       ADMIN_NAMES: ${ADMIN_NAMES}
       MEMBER_NAMES: ${MEMBER_NAMES}
       PASSWORD_LENGTH: ${PASSWORD_LENGTH:-64}
