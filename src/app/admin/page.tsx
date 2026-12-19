@@ -28,6 +28,10 @@ export default async function AdminPage() {
 
       <main className="spl-main">
         <AdminSettingsPanel behavior={behavior} scanLanguage={scanLanguage} />
+        <Link href="/admin/recurring" className="spl-card spl-admin-images-link">
+          <span><i className="fa-solid fa-repeat" aria-hidden="true" /> Recurring products &amp; dishes</span>
+          <span aria-hidden="true">&#x3E;</span>
+        </Link>
         <AdminCategoryManager categories={categories} />
         <Link href="/admin/images" className="spl-card spl-admin-images-link">
           <span><i className="fa-solid fa-images" aria-hidden="true" /> Images</span>

@@ -134,3 +134,49 @@ CREATE TABLE IF NOT EXISTS item_history (
 );
 
 CREATE INDEX IF NOT EXISTS idx_item_history_name ON item_history(normalized_name);
+
+CREATE TABLE IF NOT EXISTS recurring_products (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  name          TEXT NOT NULL,
+  normalized_name TEXT NOT NULL UNIQUE,
+  category_id   INTEGER NOT NULL REFERENCES categories(id) ON DELETE RESTRICT,
+  created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS recurring_product_schedules (
+  product_id INTEGER PRIMARY KEY REFERENCES recurring_products(id) ON DELETE CASCADE,
+  quantity   REAL NOT NULL CHECK (quantity > 0),
+  unit       TEXT,
+  active     INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS recurring_dishes (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  name           TEXT NOT NULL,
+  meals_per_week INTEGER NOT NULL CHECK (meals_per_week BETWEEN 1 AND 21),
+  active         INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+  created_at     TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS recurring_dish_ingredients (
+  id        INTEGER PRIMARY KEY AUTOINCREMENT,
+  dish_id   INTEGER NOT NULL REFERENCES recurring_dishes(id) ON DELETE CASCADE,
+  product_id INTEGER NOT NULL REFERENCES recurring_products(id) ON DELETE RESTRICT,
+  quantity  REAL NOT NULL CHECK (quantity > 0),
+  unit      TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_recurring_ingredients_dish
+  ON recurring_dish_ingredients(dish_id);
+
+CREATE TABLE IF NOT EXISTS recurring_week_runs (
+  week_start TEXT PRIMARY KEY,
+  item_count INTEGER NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS recurring_run_state (
+  id           INTEGER PRIMARY KEY CHECK (id = 1),
+  next_run_at  TEXT NOT NULL
+);

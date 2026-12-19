@@ -45,7 +45,7 @@ function CategoryRow({ category }: { category: Category }) {
   }, [renameState]);
 
   function handleDelete(e: React.FormEvent<HTMLFormElement>) {
-    if (!confirm(`Delete "${category.name}"? Its items will be moved to "Uncategorized".`)) {
+    if (!confirm(`Delete "${category.name}"? Its items and recurring templates will be moved to "Uncategorized".`)) {
       e.preventDefault();
     }
   }

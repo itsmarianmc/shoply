@@ -104,6 +104,10 @@ export const deleteCategory = db.transaction((categoryId: number): void => {
     defaultId,
     categoryId
   );
+  db.prepare("UPDATE recurring_products SET category_id = ? WHERE category_id = ?").run(
+    defaultId,
+    categoryId
+  );
 
   db.prepare("DELETE FROM categories WHERE id = ?").run(categoryId);
 

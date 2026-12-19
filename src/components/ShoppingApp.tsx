@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useOffline } from "@/lib/offline/client";
+import { retrySignIn, useOffline } from "@/lib/offline/client";
 import { visibleItems } from "@/lib/offline/model";
 import Header from "./Header";
 import SyncStatus from "./SyncStatus";
@@ -26,17 +26,37 @@ export default function ShoppingApp({ initialView = "list" }: { initialView?: "l
     window.scrollTo(0, 0); document.getElementById("shopping-title")?.focus();
   }
   const account = state.account;
-  if (!account) return <div className="spl-shell">
+  const pending = account?.queue.length ?? 0;
+  const syncState = state.storageError ? "storage-error"
+    : state.redirectingToLogin ? "redirecting"
+    : state.locked ? (state.loginUnavailable ? "sign-in-required" : "checking-sign-in")
+    : !account ? (state.ready ? "empty" : "loading")
+    : state.error || account.queue.some(q => q.problem) ? "attention"
+    : !state.connected ? "offline"
+    : state.syncing || state.saving > 0 || pending > 0 ? "syncing"
+    : "synced";
+  if (!account) return <div className="spl-shell" data-sync-state={syncState}>
     <main className="spl-main"><section className="spl-card spl-offline-start">
-      <h1>Shoply</h1><p role="status">{!state.ready ? "Opening saved shopping data…" : state.locked ? "Sign in again to open your private shopping data. Pending changes are retained." : "No usable shopping data is saved on this device yet. Connect and sign in to set up offline use."}</p>
-      <a className="spl-link-muted" href="/login">Sign in online</a>
+      <h1>Shoply</h1>
+      {state.redirectingToLogin ? <p role="status">Redirecting to sign in…</p>
+        : !state.ready ? <p role="status">Opening saved shopping data…</p>
+        : state.locked ? <>
+          <p role="status">{state.loginUnavailable
+            ? state.connected
+              ? "Your session expired or access was revoked. The sign-in page is not available right now. Pending changes are retained."
+              : "Your session expired or access was revoked. The sign-in page cannot be reached right now. Reconnect and retry. Pending changes are retained."
+            : "Checking your sign-in… Pending changes are retained."}</p>
+          {state.loginUnavailable && <button className="spl-btn spl-btn-primary spl-btn-sm" onClick={() => void retrySignIn()}>Retry sign in</button>}
+        </>
+        : <><p role="status">No usable shopping data is saved on this device yet. Connect and sign in to set up offline use.</p>
+          <a className="spl-link-muted" href="/login">Sign in online</a></>}
     </section><SyncStatus /></main>
   </div>;
   const { snapshot } = account;
   const items = visibleItems(account);
   const archived = items.filter(i => i.archived).reverse();
   const checkedCount = items.filter(i => i.status === "CHECKED" && !i.shopping_completed_at).length;
-  return <div className={`spl-shell${page === "list" ? " spl-shopping-shell" : ""}`}>
+  return <div className={`spl-shell${page === "list" ? " spl-shopping-shell" : ""}`} data-sync-state={syncState}>
     <PullToRefresh /><Header user={snapshot.user} /><SyncStatus />
     <main className="spl-main">
       <h1 id="shopping-title" className="spl-sr-only" tabIndex={-1}>{page === "archive" ? "Archive" : "Shopping list"}</h1>

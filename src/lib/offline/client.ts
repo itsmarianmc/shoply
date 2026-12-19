@@ -16,6 +16,8 @@ interface View {
   error?: string;
   storageError?: boolean;
   locked?: boolean;
+  redirectingToLogin?: boolean;
+  loginUnavailable?: boolean;
 }
 const empty: View = { ready: false, connected: false, syncing: false, saving: 0 };
 let view = empty;
@@ -27,8 +29,21 @@ let failures = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let epoch = 0;
 let lastReachableAt = 0;
+let loginRedirectInFlight = false;
+let leavingForLogin = false;
 const queuedAt = new Map<string, number>();
 const owner = typeof crypto !== "undefined" ? newId() : "server";
+const LOGIN_REDIRECT_MARKER = "shoply-login-redirect";
+const atLoginPage = () => typeof location !== "undefined" && location.pathname === "/login";
+function hasLoginRedirectMarker() {
+  try { return sessionStorage.getItem(LOGIN_REDIRECT_MARKER) !== null; } catch { return false; }
+}
+function markLoginRedirect() {
+  try { sessionStorage.setItem(LOGIN_REDIRECT_MARKER, String(Date.now())); } catch { /* navigation still works without sessionStorage */ }
+}
+function clearLoginRedirectMarker() {
+  try { sessionStorage.removeItem(LOGIN_REDIRECT_MARKER); } catch { /* ignore unavailable sessionStorage */ }
+}
 
 export const accountCookie = () => typeof document === "undefined" ? "" : document.cookie.split("; ").find(c => c.startsWith("shoply_account="))?.slice("shoply_account=".length) ?? "";
 const emit = (patch: Partial<View>) => {
@@ -42,13 +57,21 @@ export function useOffline() {
 
 async function load() {
   const key = accountCookie();
-  if (!key) { emit({ account: undefined, ready: true, locked: false }); return; }
+  if (!key) {
+    emit({ account: undefined, ready: true, locked: false, redirectingToLogin: false, loginUnavailable: false });
+    return;
+  }
   try {
     const account = await readAccount(key);
     if (accountCookie() !== key) return;
     if (account && view.account?.snapshot.accountKey === key && (account.localRevision ?? 0) < (view.account.localRevision ?? 0)) return;
     if (!account && view.account?.snapshot.accountKey === key && view.account.queue.length) throw new Error("The browser removed local storage while changes were pending. Export the remaining in-memory recovery reference before reloading.");
-    emit({ account: account?.locked ? undefined : account, ready: true, locked: account?.locked });
+    emit({
+      account: account?.locked ? undefined : account,
+      ready: true,
+      locked: account?.locked,
+      ...(account?.locked ? {} : { redirectingToLogin: false, loginUnavailable: false, error: undefined }),
+    });
   } catch (error) { localFailure(error); }
 }
 
@@ -132,7 +155,42 @@ export async function completeLocal(): Promise<number> {
 
 function schedule(ms?: number) {
   if (timer) clearTimeout(timer);
+  if (atLoginPage()) return;
   timer = setTimeout(() => { void synchronize(); }, ms ?? (failures ? Math.min(60000, 2000 * 2 ** Math.min(failures, 5)) + Math.random() * 1000 : 5000));
+}
+
+async function probeLoginPage(): Promise<"reachable" | "unreachable" | "offline"> {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return "offline";
+  try {
+    const response = await fetch("/login", { method: "GET", cache: "no-store", credentials: "same-origin",
+      redirect: "manual", signal: AbortSignal.timeout(5000) });
+    if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) return "unreachable";
+    return response.status === 200 ? "reachable" : "unreachable";
+  } catch { return "offline"; }
+}
+
+async function attemptLoginRedirect(force = false): Promise<void> {
+  if (atLoginPage() || leavingForLogin || loginRedirectInFlight) return;
+  if (!force && hasLoginRedirectMarker()) {
+    emit({ redirectingToLogin: false, loginUnavailable: true,
+      error: "Automatic sign-in did not complete. Retry sign-in. Pending changes are retained." });
+    return;
+  }
+  loginRedirectInFlight = true;
+  try {
+    if (force || (!view.redirectingToLogin && !view.loginUnavailable)) {
+      emit({ redirectingToLogin: true, loginUnavailable: false });
+    }
+    const reachable = await probeLoginPage();
+    if (reachable === "reachable") {
+      markLoginRedirect();
+      leavingForLogin = true;
+      location.replace("/login");
+      return;
+    }
+    emit({ redirectingToLogin: false, loginUnavailable: true,
+      ...(reachable === "offline" && view.locked ? { connected: false } : {}) });
+  } finally { loginRedirectInFlight = false; }
 }
 
 async function request(init?: RequestInit): Promise<Response> {
@@ -144,7 +202,12 @@ async function request(init?: RequestInit): Promise<Response> {
 
 async function lockAccount(key: string, message: string) {
   if (key) await changeAccount(key, current => { if (current) current.locked = true; return current; }).catch(localFailure);
-  emit({ account: undefined, locked: true, connected: true, error: message }); announce();
+  const canRedirect = !atLoginPage();
+  const wasUnavailable = !!view.loginUnavailable;
+  emit({ account: undefined, locked: true, connected: true, error: message,
+    redirectingToLogin: canRedirect && !wasUnavailable, loginUnavailable: wasUnavailable });
+  announce();
+  if (canRedirect) await attemptLoginRedirect();
 }
 
 async function exchange(runEpoch: number) {
@@ -153,6 +216,7 @@ async function exchange(runEpoch: number) {
   if (runEpoch !== epoch) return;
   if (response.status === 401) { await lockAccount(initialKey, "Your login expired or access was revoked. Sign in to the same account to recover pending changes."); return; }
   if (!response.ok) throw new Error("The server is not reachable.");
+  clearLoginRedirectMarker();
   const snapshot = await response.json() as Snapshot;
   if (snapshot.protocol !== 1 || !snapshot.accountKey || !Array.isArray(snapshot.items)) {
     emit({ error: "This server uses a different sync protocol. Update Shoply; pending work is retained.", connected: true }); return;
@@ -215,7 +279,7 @@ async function exchange(runEpoch: number) {
   }
   if (changed && runEpoch === epoch && accountCookie() === key) {
     const refreshed = await request();
-    if (refreshed.status === 401) { await lockAccount(key, "Sign in again to recover this account's pending changes."); return; }
+    if (refreshed.status === 401) { await lockAccount(key, "Your login expired or access was revoked. Sign in to the same account to recover pending changes."); return; }
     if (!refreshed.ok) throw new Error("Could not refresh shared shopping data.");
     const latest = await refreshed.json() as Snapshot;
     if (latest.protocol !== 1 || latest.accountKey !== key || accountCookie() !== key || runEpoch !== epoch) return;
@@ -231,6 +295,7 @@ async function exchange(runEpoch: number) {
 
 export async function synchronize() {
   if (running) return;
+  if (atLoginPage()) { await load().catch(() => {}); return; }
   running = true;
   const runEpoch = epoch;
   emit({ syncing: true });
@@ -241,10 +306,25 @@ export async function synchronize() {
     failures++;
     if (error instanceof DOMException && ["QuotaExceededError", "InvalidStateError", "UnknownError", "VersionError"].includes(error.name)) {
       try { localFailure(error); } catch { /* status retains failure */ }
-    } else emit({ connected: false, ready: true });
+    } else emit({ connected: false, ready: true,
+      ...(view.locked ? { redirectingToLogin: false, loginUnavailable: true } : {}) });
   } finally {
     running = false; emit({ syncing: false }); schedule();
   }
+}
+
+export async function retrySignIn(): Promise<void> {
+  clearLoginRedirectMarker();
+  if (atLoginPage()) {
+    if (typeof navigator === "undefined" || navigator.onLine !== false) location.reload();
+    return;
+  }
+  if (!view.locked) return;
+  leavingForLogin = false;
+  emit({ redirectingToLogin: true, loginUnavailable: false, error: undefined });
+  // Recheck the session first: another tab may already have signed back in.
+  await synchronize();
+  if (view.locked && !leavingForLogin && !atLoginPage()) await attemptLoginRedirect(true);
 }
 
 export function startOffline() {
@@ -252,7 +332,7 @@ export function startOffline() {
   started = true;
   if (typeof BroadcastChannel !== "undefined") {
     channel = new BroadcastChannel("shoply-private-state");
-    channel.onmessage = () => { void load().catch(() => {}); };
+    channel.onmessage = () => { void load().catch(() => {}); if (view.locked && !atLoginPage()) schedule(0); };
   }
   const wake = () => {
     const key = accountCookie();
@@ -262,7 +342,11 @@ export function startOffline() {
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") wake(); });
   window.addEventListener("pageshow", wake);
   window.addEventListener("online", wake);
-  window.addEventListener("offline", () => { emit({ connected: false }); schedule(0); });
+  window.addEventListener("offline", () => {
+    if (view.locked) emit({ connected: false, loginUnavailable: true, redirectingToLogin: false });
+    else emit({ connected: false });
+    schedule(0);
+  });
   void load().catch(() => {}).finally(() => schedule(0));
 }
 
